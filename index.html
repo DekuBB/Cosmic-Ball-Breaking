@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>BBB - Brick Breaking Ball (Mini)</title>
+<style>
+  /* Prosty ciemny motyw jak na screenshot */
+  :root{ --bg:#0b0b0b; --panel:#121212; --muted:#9aa0a6; --accent:#ffa726; }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  body{background:var(--bg);color:#fff;display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px;}
+  header{width:100%;max-width:900px;display:flex;align-items:center;justify-content:space-between}
+  h1{font-size:18px;margin:0}
+  #gameWrap{width:100%;max-width:900px;display:flex;gap:12px}
+  canvas{background:linear-gradient(#071018,#06121a);border-radius:8px;display:block;width:100%;max-width:720px;height:640px}
+  aside{width:260px;min-width:240px;background:var(--panel);border-radius:10px;padding:12px;box-sizing:border-box}
+  .stat{display:flex;justify-content:space-between;margin-bottom:8px;color:var(--muted);font-size:14px}
+  button{background:#222;padding:8px;border-radius:8px;border:1px solid #2b2b2b;color:#fff;cursor:pointer}
+  .row{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+  .big{font-size:20px;color:var(--accent)}
+  .small{font-size:12px;color:var(--muted)}
+  .shop-item{display:flex;justify-content:space-between;align-items:center;padding:8px;border-radius:6px;background:#0f0f0f;margin-bottom:6px}
+  .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:24px;background:#222;padding:10px 14px;border-radius:8px;border:1px solid #333;color:#fff}
+  a.link{color:var(--accent);text-decoration:none}
+  footer{color:var(--muted);font-size:13px;margin-top:8px}
+  @media(max-width:900px){ #gameWrap{flex-direction:column} aside{width:100%;max-width:720px} canvas{height:520px} }
+</style>
+</head>
+<body>
+<header>
+  <h1>BBB — Brick Breaking Ball (Mini)</h1>
+  <div class="small">Wersja demo • Zapis lokalny</div>
+</header>
+
+<div id="gameWrap">
+  <canvas id="gameCanvas" width="720" height="640"></canvas>
+
+  <aside>
+    <div class="stat"><span>BrickDollars</span><span id="sdollars">0</span></div>
+    <div class="stat"><span>BrickStones</span><span id="sstones">0</span></div>
+    <div class="stat"><span>BP Fragments</span><span id="sbp">0</span></div>
+
+    <hr style="border:0;border-top:1px solid #111;margin:8px 0" />
+
+    <div class="row">
+      <button id="btnStart">Start / Resume</button>
+      <button id="btnRestart">Reboot</button>
+    </div>
+
+    <div style="margin-top:8px">
+      <div class="small">Daily quests</div>
+      <div id="dailyList" style="margin-top:6px"></div>
+      <div style="margin-top:6px"><button id="claimDaily">Odbierz ukończone</button></div>
+    </div>
+
+    <hr style="border:0;border-top:1px solid #111;margin:8px 0" />
+
+    <div style="margin-bottom:6px"><strong>Gacha</strong> (darmowy 1x/dzień)</div>
+    <div class="row">
+      <button id="btnGacha">Losuj 1x</button>
+      <div class="small" id="gachaInfo">Szansa na S-Grade: 5%</div>
+    </div>
+
+    <hr style="border:0;border-top:1px solid #111;margin:8px 0" />
+
+    <div><strong>Sklep</strong></div>
+    <div id="shop">
+      <div class="shop-item"><div>+1 Ball</div><div><button data-buy="ball" data-cost="50">50 $</button></div></div>
+      <div class="shop-item"><div>+1 MaxBall Count</div><div><button data-buy="slot" data-cost="150">150 $</button></div></div>
+      <div class="shop-item"><div>BrickStone Pack</div><div><button data-buy="stones" data-cost="300">300 $</button></div></div>
+    </div>
+
+    <hr style="border:0;border-top:1px solid #111;margin:8px 0" />
+    <div class="small">Kontrole: dotyk / mysz — przeciągnij paletkę.</div>
+  </aside>
+</div>
+
+<footer>Demo — możesz użyć tego kodu jako punkt startowy do integracji z base.app Developers.</footer>
+
+<div id="toast" class="toast" style="display:none"></div>
+
+<script>
+/*
+  BBB - Brick Breaking Ball (Mini)
+  - Prostota + zapisywanie w localStorage
+  - Features: bricks, paddle, ball, upgrades, daily quests, gacha
+  - Możesz rozbudować integrując Web3 / API base.app
+*/
+
+/* ---------- Helpers & State ---------- */
+const stateKey = 'bbb_state_v1';
+let state = {
+  dollars: 200,
+  stones: 0,
+  bpFragments: 0,
+  ballsOwned: 1,
+  maxBalls: 1,
+  highStage: 1,
+  gachaLast: 0, // timestamp
+  daily: { date:'', tasks:[] },
+  game: { running: false }
+};
+
+function saveState(){ localStorage.setItem(stateKey, JSON.stringify(state)) }
+function loadState(){ const s = localStorage.getItem(stateKey); if(s) { try{ state = JSON.parse(s) }catch(e){} } ensureDaily(); }
+function toast(t, time=2200){ const el = document.getElementById('toast'); el.textContent = t; el.style.display='block'; clearTimeout(el._to); el._to=setTimeout(()=>el.style.display='none',time); }
+
+/* ---------- Daily tasks ---------- */
+function ensureDaily(){
+  const today = new Date().toISOString().slice(0,10);
+  if(state.daily.date !== today){
+    state.daily.date = today;
+    state.daily.tasks = [
+      { id:1, text:'Zagraj 1 level', goal:1, progress:0, reward: { dollars:30 } },
+      { id:2, text:'Zniszcz 20 cegieł', goal:20, progress:0, reward: { stones:1 } },
+      { id:3, text:'Zaloguj się (otwórz grę)', goal:1, progress:0, reward: { bpFragments:1 } }
+    ];
+    saveState();
+  }
+}
+
+/* ---------- UI Binding ---------- */
+function updateUI(){
+  document.getElementById('sdollars').textContent = state.dollars;
+  document.getElementById('sstones').textContent = state.stones;
+  document.getElementById('sbp').textContent = state.bpFragments;
+  // daily list
+  const dl = document.getElementById('dailyList'); dl.innerHTML='';
+  state.daily.tasks.forEach(t=>{
+    const div = document.createElement('div'); div.style.marginBottom='6px';
+    div.innerHTML = `<div style="display:flex;justify-content:space-between"><div>${t.text}</div><div class="small">${t.progress}/${t.goal}</div></div>`;
+    dl.appendChild(div);
+  });
+  saveState();
+}
+
+/* Claim daily completed */
+document.getElementById('claimDaily').addEventListener('click', ()=>{
+  let claimed=false;
+  state.daily.tasks.forEach(t=>{
+    if(t.progress>=t.goal && !t._claimed){
+      t._claimed = true;
+      claimed = true;
+      if(t.reward.dollars) state.dollars += t.reward.dollars;
+      if(t.reward.stones) state.stones += t.reward.stones;
+      if(t.reward.bpFragments) state.bpFragments += t.reward.bpFragments;
+    }
+  });
+  if(claimed){ toast('Odbierz nagrody dzienne!'); updateUI(); } else toast('Brak gotowych zadań.');
+});
+
+/* ---------- Shop ---------- */
+document.getElementById('shop').addEventListener('click', (e)=>{
+  const btn = e.target.closest('button');
+  if(!btn) return;
+  const kind = btn.dataset.buy, cost = Number(btn.dataset.cost);
+  if(state.dollars < cost){ toast('Za mało BrickDollars'); return; }
+  state.dollars -= cost;
+  if(kind==='ball'){ state.ballsOwned += 1; toast('Kupiono dodatkową kulę'); }
+  if(kind==='slot'){ state.maxBalls += 1; toast('Zwiększono maks kul'); }
+  if(kind==='stones'){ state.stones += 5; toast('Otrzymano BrickStones'); }
+  updateUI();
+});
+
+/* ---------- Gacha (darmowy 1x / dzień) ---------- */
+document.getElementById('btnGacha').addEventListener('click', ()=>{
+  const now = Date.now();
+  const last = state.gachaLast || 0;
+  const oneDay = 24*60*60*1000;
+  if(now - last < oneDay){ toast('Gacha dostępna raz dziennie'); return; }
+  state.gachaLast = now;
+  // probabilty: 5% S, 20% R, 75% N
+  const r = Math.random()*100;
+  if(r <= 5){
+    toast('Wylosowano S-Grade ball! +BP fragments');
+    state.bpFragments += 2;
+    state.dollars += 100;
+  } else if(r <= 25){
+    toast('Wylosowano R-Grade ball! +50$');
+    state.dollars += 50;
+  } else {
+    toast('Wylosowano N-Grade. +10$');
+    state.dollars += 10;
+  }
+  updateUI();
+});
+
+/* ---------- Game: canvas / physics ---------- */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let game = {
+  width: canvas.width,
+  height: canvas.height,
+  paddle: { x: 320, w: 140, h: 12 },
+  balls: [],
+  bricks: [],
+  rows: 5,
+  cols: 9,
+  stage: 1,
+  bulletSpeed: 6,
+  running: false,
+  bricksDestroyedToday: 0
+};
+
+function initLevel(stage=1){
+  game.stage = stage;
+  game.bricks = [];
+  const cols = game.cols, rows = game.rows;
+  const brickW = Math.floor((game.width - 40) / cols);
+  for(let r=0;r<rows;r++){
+    for(let c=0;c<cols;c++){
+      const hp = Math.min(1 + Math.floor(stage/3) + Math.floor(r/2), 5);
+      game.bricks.push({
+        x: 20 + c*brickW,
+        y: 60 + r*30,
+        w: brickW - 6,
+        h: 22,
+        hp: hp,
+        maxhp: hp
+      });
+    }
+  }
+  game.balls = [];
+  spawnBall();
+}
+
+function spawnBall(){
+  const angle = (Math.random()*1.2 + 0.3) * (Math.random()<0.5? -1:1);
+  game.balls.push({
+    x: game.paddle.x + game.paddle.w/2,
+    y: game.height - 40,
+    vx: Math.cos(angle) * game.bulletSpeed,
+    vy: -Math.abs(Math.sin(angle) * game.bulletSpeed),
+    r: 7
+  });
+  // limit by owned/max
+  if(game.balls.length > state.ballsOwned) game.balls.length = state.ballsOwned;
+}
+
+/* physics + update */
+function update(dt){
+  if(!game.running) return;
+  // move balls
+  for(let b of game.balls){
+    b.x += b.vx;
+    b.y += b.vy;
+    // walls
+    if(b.x < b.r){ b.x = b.r; b.vx *= -1 }
+    if(b.x > game.width - b.r){ b.x = game.width - b.r; b.vx *= -1 }
+    if(b.y < b.r){ b.y = b.r; b.vy *= -1 }
+    // paddle collision
+    const p = game.paddle;
+    if(b.y + b.r >= game.height - 30 && b.y + b.r <= game.height - 30 + p.h
+       && b.x >= p.x && b.x <= p.x + p.w){
+      // reflect with angle depending on hit position
+      const rel = (b.x - (p.x + p.w/2)) / (p.w/2);
+      const speed = Math.hypot(b.vx,b.vy);
+      const angle = rel * Math.PI/3; // -60 to 60 deg
+      b.vx = Math.sin(angle) * speed;
+      b.vy = -Math.abs(Math.cos(angle) * speed);
+    }
+    // bottom -> lost (remove)
+    if(b.y > game.height + 30){
+      // remove ball
+      const idx = game.balls.indexOf(b);
+      if(idx>=0) game.balls.splice(idx,1);
+    }
+    // bricks collision
+    for(let br of game.bricks){
+      if(br.hp <= 0) continue;
+      if(b.x + b.r > br.x && b.x - b.r < br.x + br.w &&
+         b.y + b.r > br.y && b.y - b.r < br.y + br.h){
+        // naive reflect
+        b.vy *= -1;
+        br.hp -= 1;
+        state.dollars += 1; // small reward for hitting
+        game.bricksDestroyedToday += 1;
+        // update daily progress
+        const t = state.daily.tasks.find(tt=>tt.id===2);
+        if(t){ t.progress = Math.min(t.goal, t.progress + 1) }
+        if(br.hp<=0){
+          // chance for fragment drop
+          if(Math.random() < 0.02) { state.bpFragments += 1; toast('BP Fragment drop!') }
+        }
+      }
+    }
+  }
+  // if no balls -> spawn new (or end)
+  if(game.balls.length === 0){
+    // if bricks remain -> player lost attempt -> spawn new ball but reduce dollars? for demo, spawn
+    spawnBall();
+  }
+  // if all bricks cleared -> next level
+  const alive = game.bricks.filter(b=>b.hp>0).length;
+  if(alive === 0){
+    state.highStage = Math.max(state.highStage, game.stage+1);
+    state.dollars += 50 + game.stage*5;
+    game.running = false;
+    toast('Stage cleared! Odbierz nagrody w sklepie/daily.');
+    initLevel(game.stage+1);
+  }
+  updateUI();
+  saveState();
+}
+
+/* render */
+function render(){
+  ctx.clearRect(0,0,game.width,game.height);
+  // bricks
+  for(let br of game.bricks){
+    if(br.hp<=0) continue;
+    // color by hp
+    const ratio = br.hp / br.maxhp;
+    ctx.fillStyle = `rgba(${Math.floor(255*ratio)},${Math.floor(120*ratio)},${Math.floor(80*(1-ratio))},1)`;
+    ctx.fillRect(br.x, br.y, br.w, br.h);
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+    ctx.strokeRect(br.x, br.y, br.w, br.h);
+  }
+  // paddle
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(game.paddle.x, game.height - 30, game.paddle.w, game.paddle.h);
+  // balls
+  for(let b of game.balls){
+    ctx.beginPath();
+    ctx.arc(b.x,b.y,b.r,0,Math.PI*2);
+    ctx.fillStyle = '#f9d342';
+    ctx.fill();
+    ctx.closePath();
+  }
+  // HUD stage
+  ctx.fillStyle='rgba(255,255,255,0.06)';
+  ctx.fillRect(0,0,game.width,48);
+  ctx.fillStyle='#fff';
+  ctx.font='16px sans-serif';
+  ctx.fillText('Stage: '+game.stage, 12, 30);
+  ctx.fillText('Balls: '+state.ballsOwned, 120, 30);
+  ctx.fillText('High: '+state.highStage, 220, 30);
+}
+
+/* game loop */
+let last = performance.now();
+function loop(t){
+  const dt = (t - last)/16.67;
+  last = t;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* Input - mouse/ touch to move paddle */
+let dragging = false;
+function setPaddleX(x){
+  const half = game.paddle.w/2;
+  game.paddle.x = Math.max(0, Math.min(game.width - game.paddle.w, x - half));
+}
+canvas.addEventListener('mousemove', (e)=> {
+  const rect = canvas.getBoundingClientRect();
+  setPaddleX((e.clientX - rect.left) * (canvas.width / rect.width));
+});
+canvas.addEventListener('touchmove', (e)=> {
+  const t = e.touches[0];
+  const rect = canvas.getBoundingClientRect();
+  setPaddleX((t.clientX - rect.left) * (canvas.width / rect.width));
+  e.preventDefault();
+}, {passive:false});
+
+/* Buttons */
+document.getElementById('btnStart').addEventListener('click', ()=>{
+  game.running = true; state.game.running = true; toast('Gra wznowiona');
+});
+document.getElementById('btnRestart').addEventListener('click', ()=>{
+  // reboot: reset stage but keep upgrades
+  initLevel(1);
+  state.dollars = Math.max(50, state.dollars - 10);
+  toast('Reboot wykonany (postęp poziomów zresetowany)');
+  updateUI();
+});
+
+/* load/save */
+loadState();
+initLevel(state.highStage || 1);
+updateUI();
+
+/* reward daily login progress */
+const dailyLogin = state.daily.tasks.find(t=>t.id===3);
+if(dailyLogin && dailyLogin.progress < dailyLogin.goal){
+  dailyLogin.progress = dailyLogin.goal;
+  toast('Zadanie logowania zaliczone!');
+  updateUI();
+}
+
+/* small autosave */
+setInterval(()=>{ saveState() }, 5000);
+</script>
+</body>
+</html>
